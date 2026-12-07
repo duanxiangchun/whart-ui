@@ -1,0 +1,376 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  CONFIG_FILE,
+  expandHome,
+  listSites,
+  loadUserConfig,
+  resolveSiteConfigPath,
+  saveUserConfig,
+} from "../src/config_store.js";
+import { buildMinimalConfig, loadConfig } from "../src/extractor.js";
+import { pullModel, startModel, statusModel, stopModel } from "../src/model.js";
+import { runTask } from "../src/runner.js";
+import { launchBrowser } from "../src/session.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PKG_ROOT = path.resolve(__dirname, "..");
+
+function printHelp() {
+  console.log(`whart-ui — 纯模型决策的通用 Web UI 自动化 CLI（Qwen3-1.7B / OpenAI 兼容）
+
+用法:
+  whart-ui run <goal> [选项]          执行单条自然语言任务
+  whart-ui tasks --tasks <file> [选项] 批量运行任务 JSON
+  whart-ui health [选项]              检查模型端点是否可用
+  whart-ui sites                      查看 ~/.whart-ui/sites/ 下已配置站点
+  whart-ui config show                查看当前默认配置
+  whart-ui config set <k> <v>         设置默认配置 (endpoint/model/fallbackEndpoint/fallbackModel/lang)
+  whart-ui model pull [选项]          下载开源模型 Qwen3-1.7B-v2-open (可选 --mirror modelscope|hf)
+  whart-ui model start [选项]         自动启动本机 llama-server 或 Ollama 并配置默认端点
+  whart-ui model stop                 停止由 whart-ui 托管启动的本地 llama-server
+  whart-ui model status               查看本地模型文件与服务状态
+  whart-ui install-skill [--dir ...]  安装全局 Antigravity Skill（默认 ~/.gemini/config/skills/whart-ui）
+
+常用选项:
+  -s, --site <alias>        使用 ~/.whart-ui/sites/<alias>.json
+  -c, --config <path>       使用指定站点配置 JSON
+      --url <url>           任务起始 URL（未传时默认使用配置中的 base_url）
+      --goal <text>         自然语言目标（也可直接作为 run 的位置参数）
+      --headed              有头模式（弹出 Chrome 窗口实时观察）
+      --max-steps <n>       最大步数（默认 12）
+      --fresh-login         强制重新表单登录并刷新 storage_state
+      --endpoint <url>      主模型 OpenAI Chat Completions 端点
+      --model <name>        主模型名称（默认 qwen3-ui-17b）
+      --fallback            开启强模型兜底（使用已配置的 fallbackEndpoint / fallbackModel）
+      --fallback-endpoint   显式指定兜底端点
+      --fallback-model      显式指定兜底模型名
+      --allow-destructive   允许删除/清空等破坏性按钮进入候选
+      --dump-sft <jsonl>    将 model_done 任务轨迹追加导出为 SFT JSONL
+      --out <json>          保存运行结果 JSON
+      --mirror <name>       模型下载镜像源 (auto | modelscope | hf，默认 auto)
+      --repo <id>           Hugging Face / ModelScope 仓库名 (默认 duanxc/whart-ui-1.7b-gguf)
+      --runtime <name>      本地启动推理引擎 (auto | llama-server | ollama，默认 auto)
+      --port <n>            llama-server 监听端口（默认 8890）
+      --model-path <path>   指定本地 GGUF 模型路径
+      --force               强制重新下载模型覆盖本地文件
+      --no-use              model start 启动服务但不修改 ~/.whart-ui/config.json
+  -h, --help                显示帮助
+`);
+}
+
+function parseFlags(argv) {
+  const pos = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith("-")) {
+      pos.push(a);
+      continue;
+    }
+    const take = () => (i + 1 < argv.length ? argv[++i] : "");
+    switch (a) {
+      case "-h":
+      case "--help":
+        flags.help = true;
+        break;
+      case "-s":
+      case "--site":
+        flags.site = take();
+        break;
+      case "-c":
+      case "--config":
+        flags.config = take();
+        break;
+      case "--url":
+        flags.url = take();
+        break;
+      case "--goal":
+        flags.goal = take();
+        break;
+      case "--tasks":
+        flags.tasks = take();
+        break;
+      case "--out":
+        flags.out = take();
+        break;
+      case "--endpoint":
+        flags.endpoint = take();
+        break;
+      case "--model":
+        flags.model = take();
+        break;
+      case "--api-key":
+        flags.apiKey = take();
+        break;
+      case "--fallback":
+        flags.fallback = true;
+        break;
+      case "--fallback-endpoint":
+        flags.fallbackEndpoint = take();
+        break;
+      case "--fallback-model":
+        flags.fallbackModel = take();
+        break;
+      case "--fallback-api-key":
+        flags.fallbackApiKey = take();
+        break;
+      case "--lang":
+        flags.lang = take();
+        break;
+      case "--max-steps":
+        flags.maxSteps = Number(take()) || 12;
+        break;
+      case "--headed":
+        flags.headed = true;
+        break;
+      case "--allow-destructive":
+        flags.allowDestructive = true;
+        break;
+      case "--fresh-login":
+        flags.freshLogin = true;
+        break;
+      case "--dump-sft":
+        flags.dumpSft = take();
+        break;
+      case "--dir":
+        flags.dir = take();
+        break;
+      case "--mirror":
+        flags.mirror = take();
+        break;
+      case "--repo":
+        flags.repo = take();
+        break;
+      case "--runtime":
+        flags.runtime = take();
+        break;
+      case "--port":
+        flags.port = Number(take()) || 8890;
+        break;
+      case "--model-path":
+        flags.modelPath = take();
+        break;
+      case "--force":
+        flags.force = true;
+        break;
+      case "--no-use":
+        flags.noUse = true;
+        break;
+      default:
+        throw new Error(`未知参数: ${a}`);
+    }
+  }
+  return { pos, flags };
+}
+
+function buildRunOpts(flags, userCfg) {
+  const endpoint = flags.endpoint || process.env.WHART_UI_ENDPOINT || userCfg.endpoint;
+  const model = flags.model || process.env.WHART_UI_MODEL || userCfg.model;
+  const fbEndpoint =
+    flags.fallbackEndpoint ||
+    (flags.fallback ? process.env.WHART_UI_FALLBACK_ENDPOINT || userCfg.fallbackEndpoint : "");
+  const fbModel = flags.fallbackModel || process.env.WHART_UI_FALLBACK_MODEL || userCfg.fallbackModel || "qwen3.8-27b";
+  return {
+    endpoint,
+    model,
+    apiKey: flags.apiKey || process.env.QWEN_UI_API_KEY || userCfg.apiKey || "",
+    fallbackEndpoint: fbEndpoint,
+    fallbackModel: fbModel,
+    fallbackApiKey: flags.fallbackApiKey || userCfg.fallbackApiKey || "",
+    lang: flags.lang || userCfg.lang || "zh",
+    maxSteps: flags.maxSteps || 12,
+    headed: Boolean(flags.headed),
+    allowDestructive: Boolean(flags.allowDestructive),
+    freshLogin: Boolean(flags.freshLogin),
+    dumpSft: flags.dumpSft || "",
+    out: flags.out || "",
+  };
+}
+
+function resolveCfg(flags) {
+  const src = flags.config || flags.site;
+  if (src) {
+    const p = resolveSiteConfigPath(src);
+    return loadConfig(p);
+  }
+  if (flags.url) {
+    return buildMinimalConfig(flags.url);
+  }
+  throw new Error("请指定 -s <站点> / --config <配置文件>，或直接提供 --url <网址>");
+}
+
+async function cmdHealth(flags, userCfg) {
+  const opts = buildRunOpts(flags, userCfg);
+  const u = new URL(opts.endpoint);
+  const base = `${u.protocol}//${u.host}`;
+  let healthRes = null;
+  try {
+    const r = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5000) });
+    healthRes = await r.text();
+  } catch (e) {
+    console.error(`❌ 端点不可达 (${base}/health): ${e.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`✅ 端点健康 (${opts.endpoint}, model=${opts.model}): ${healthRes.trim()}`);
+  try {
+    const r2 = await fetch(`${base}/v1/models`, { signal: AbortSignal.timeout(5000) });
+    if (r2.ok) {
+      const m = await r2.json();
+      const ids = (m.data || m.models || []).map((x) => x.id || x.name).filter(Boolean);
+      if (ids.length) console.log(`📦 可用模型: ${ids.join(", ")}`);
+    }
+  } catch {}
+}
+
+function cmdSites() {
+  const sites = listSites();
+  if (!sites.length) {
+    console.log("暂无已配置站点（可把站点 JSON 放到 ~/.whart-ui/sites/<alias>.json）");
+    return;
+  }
+  for (const s of sites) {
+    console.log(`- ${s.alias}: ${s.name || "(未命名)"}  ${s.base_url}  (${s.path})`);
+  }
+}
+
+function cmdConfig(pos) {
+  const action = pos[0] || "show";
+  const cfg = loadUserConfig();
+  if (action === "show") {
+    console.log(`配置文件: ${CONFIG_FILE}`);
+    console.log(JSON.stringify(cfg, null, 2));
+    return;
+  }
+  if (action === "set") {
+    const [, k, v] = pos;
+    if (!k || v === undefined) {
+      throw new Error("用法: whart-ui config set <key> <value>");
+    }
+    cfg[k] = v;
+    saveUserConfig(cfg);
+    console.log(`✅ 已更新 ${k} = ${v}`);
+    return;
+  }
+  throw new Error(`未知 config 子命令: ${action}`);
+}
+
+function cmdInstallSkill(flags) {
+  const destDir = path.resolve(expandHome(flags.dir || path.join(os.homedir(), ".gemini", "config", "skills", "whart-ui")));
+  const srcSkill = path.join(PKG_ROOT, "skill", "SKILL.md");
+  fs.mkdirSync(destDir, { recursive: true });
+  fs.copyFileSync(srcSkill, path.join(destDir, "SKILL.md"));
+  console.log(`✅ 已安装全局 Skill -> ${path.join(destDir, "SKILL.md")}`);
+}
+
+async function executeList(tasks, cfg, opts) {
+  const results = [];
+  if (tasks.length > 1) {
+    const sharedBrowser = await launchBrowser(!opts.headed);
+    try {
+      for (const t of tasks) {
+        console.log(`\n▶ [${t.task_id || "single"}] ${t.goal}`);
+        const rec = await runTask(t, cfg, opts, sharedBrowser);
+        results.push(rec);
+        console.log(
+          `📊 结果: terminated_by=${rec.terminated_by} steps=${rec.steps} elapsed=${rec.elapsed_ms}ms` +
+            (rec.error ? ` error=${rec.error}` : "")
+        );
+      }
+    } finally {
+      await sharedBrowser.close().catch(() => {});
+    }
+  } else {
+    for (const t of tasks) {
+      console.log(`\n▶ [${t.task_id || "single"}] ${t.goal}`);
+      const rec = await runTask(t, cfg, opts);
+      results.push(rec);
+      console.log(
+        `📊 结果: terminated_by=${rec.terminated_by} steps=${rec.steps} elapsed=${rec.elapsed_ms}ms` +
+          (rec.error ? ` error=${rec.error}` : "")
+      );
+    }
+  }
+  if (opts.out) {
+    const abs = path.resolve(expandHome(opts.out));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, JSON.stringify({ results }, null, 2), "utf8");
+    console.log(`\n💾 已保存结果 -> ${opts.out}`);
+  }
+}
+
+async function main() {
+  const rawArgs = process.argv.slice(2);
+  if (!rawArgs.length) {
+    printHelp();
+    return;
+  }
+  const { pos, flags } = parseFlags(rawArgs);
+  if (flags.help && !pos.length) {
+    printHelp();
+    return;
+  }
+  const cmd = pos[0];
+  const restPos = pos.slice(1);
+  const userCfg = loadUserConfig();
+
+  if (cmd === "health") {
+    await cmdHealth(flags, userCfg);
+  } else if (cmd === "sites") {
+    cmdSites();
+  } else if (cmd === "config") {
+    cmdConfig(restPos);
+  } else if (cmd === "model") {
+    const sub = restPos[0] || "status";
+    if (sub === "pull") {
+      await pullModel({
+        mirror: flags.mirror || "auto",
+        repo: flags.repo || undefined,
+        dir: flags.dir || "",
+        force: Boolean(flags.force),
+      });
+    } else if (sub === "start") {
+      await startModel({
+        runtime: flags.runtime || "auto",
+        port: flags.port || 8890,
+        modelPath: flags.modelPath || "",
+        use: !flags.noUse,
+      });
+    } else if (sub === "stop") {
+      stopModel();
+    } else if (sub === "status") {
+      statusModel();
+    } else {
+      throw new Error(`未知 model 子命令: ${sub}（可选: pull | start | stop | status）`);
+    }
+  } else if (cmd === "install-skill") {
+    cmdInstallSkill(flags);
+  } else if (cmd === "run") {
+    const cfg = resolveCfg(flags);
+    const goal = flags.goal || restPos.join(" ").trim();
+    const startUrl = flags.url || cfg.base_url;
+    if (!goal || !startUrl) {
+      throw new Error("用法: whart-ui run <goal> [-s <site> | --url <url>]");
+    }
+    const opts = buildRunOpts(flags, userCfg);
+    await executeList([{ task_id: "single", start_url: startUrl, goal }], cfg, opts);
+  } else if (cmd === "tasks") {
+    if (!flags.tasks) throw new Error("请提供 --tasks <tasks.json>");
+    const cfg = resolveCfg(flags);
+    const raw = JSON.parse(fs.readFileSync(path.resolve(expandHome(flags.tasks)), "utf8"));
+    const tasks = Array.isArray(raw) ? raw : raw.tasks || [];
+    const opts = buildRunOpts(flags, userCfg);
+    await executeList(tasks, cfg, opts);
+  } else {
+    throw new Error(`未知子命令: ${cmd}（运行 whart-ui --help 查看用法）`);
+  }
+}
+
+main().catch((err) => {
+  console.error(`❌ 错误: ${err?.message || err}`);
+  process.exit(1);
+});

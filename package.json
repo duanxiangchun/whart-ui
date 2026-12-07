@@ -1,0 +1,40 @@
+{
+  "name": "whart-ui",
+  "version": "0.1.0",
+  "description": "Pure model-driven Web UI automation CLI & Playwright harness powered by Qwen3-1.7B UI decision model.",
+  "type": "module",
+  "bin": {
+    "whart-ui": "bin/whart-ui.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "skill/",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "playwright",
+    "browser-automation",
+    "ui-agent",
+    "qwen3",
+    "llm",
+    "cli"
+  ],
+  "author": "duanxiangchun",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/duanxiangchun/whart-ui.git"
+  },
+  "homepage": "https://github.com/duanxiangchun/whart-ui#readme",
+  "bugs": {
+    "url": "https://github.com/duanxiangchun/whart-ui/issues"
+  },
+  "engines": {
+    "node": ">=18.17.0"
+  },
+  "dependencies": {
+    "playwright-core": "^1.49.0"
+  }
+}
