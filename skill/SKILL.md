@@ -2,7 +2,8 @@
 name: whart-ui
 description: >-
   Pure model-driven Web UI automation CLI (`whart-ui`) powered by Qwen3-1.7B UI model.
-  Use when the user asks to operate, verify, or automate workflows in web apps (e.g. via `whart-ui run`),
+  Use when the user asks to operate, verify, or automate workflows in web apps (`whart-ui run`),
+  initialize or set up the `whart-ui` environment and skills (`whart-ui setup` / `whart-ui install-skill`),
   add/check configured sites (`whart-ui sites`), download/start local models (`whart-ui model pull/start`),
   inspect model endpoint health (`whart-ui health`), or guide first-time model setup when the endpoint is unavailable.
 ---
@@ -13,7 +14,7 @@ description: >-
 
 ## 首次使用 / 模型端点不可用时的引导流程
 
-执行浏览器任务前，**先检查模型端点健康度**：
+执行浏览器任务前（或用户要求“安装 / 初始化 / 配置 `whart-ui`”时），**先检查模型端点健康度**：
 
 ```bash
 whart-ui health
@@ -28,15 +29,12 @@ whart-ui health
      whart-ui health
      ```
   2. **本机一键下载并部署开源模型**（`Qwen3-1.7B-v2-open.Q4_K_M.gguf`，约 1.05 GB）：
-     - 第一步：下载模型（国内优先 `--mirror modelscope`，海外可用 `--mirror hf`）：
+     - 推荐直接运行一条命令完成全流程（同步 Skill + 下载模型 + 自动拉起服务 + 健康校验）：
        ```bash
-       whart-ui model pull --mirror modelscope
+       whart-ui setup --mirror modelscope   # 海外可使用 --mirror hf
        ```
-     - 第二步：自动探测本机 `llama-server` 或 `ollama` 启动推理服务，并自动更新配置：
-       ```bash
-       whart-ui model start
-       ```
-     - 第三步：若 `whart-ui model start` 提示本机尚未安装推理引擎（`llama-server` 与 `ollama` 均缺失），先征得用户同意后协助安装推理引擎，再重试启动并核验健康度：
+     - 或分步执行 `whart-ui model pull --mirror modelscope` 与 `whart-ui model start`。
+     - 若启动时提示本机尚未安装推理引擎（`llama-server` 与 `ollama` 均缺失），先征得用户同意后协助安装推理引擎，再重试启动并核验健康度：
        - **Linux 安装 Ollama**：`curl -fsSL https://ollama.com/install.sh | sh`
        - **macOS 安装 Ollama**：`brew install ollama`（或引导从 `https://ollama.com/download` 安装）
        - **Windows 安装 Ollama**：`winget install Ollama.Ollama`（或引导从 `https://ollama.com/download` 安装）
@@ -57,7 +55,10 @@ whart-ui health
 whart-ui sites
 whart-ui health
 
-# 可选：在本机拉取并启动开源模型 Qwen3-1.7B-v2-open (duanxc/whart-ui-1.7b-gguf)
+# 一键初始化全部 Agent Skill + 下载并启动本机开源模型 Qwen3-1.7B-v2-open
+whart-ui setup --mirror modelscope        # 或 --mirror hf
+
+# 或分步管理本地模型 (duanxc/whart-ui-1.7b-gguf)
 whart-ui model pull --mirror modelscope   # 或 --mirror hf
 whart-ui model start                      # 自动检测 llama-server / ollama
 whart-ui model status

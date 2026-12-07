@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   CONFIG_FILE,
   expandHome,
@@ -15,9 +13,7 @@ import { buildMinimalConfig, loadConfig } from "../src/extractor.js";
 import { pullModel, startModel, statusModel, stopModel } from "../src/model.js";
 import { runTask } from "../src/runner.js";
 import { launchBrowser } from "../src/session.js";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PKG_ROOT = path.resolve(__dirname, "..");
+import { installSkills } from "../src/skill_installer.js";
 
 function printHelp() {
   console.log(`whart-ui — 纯模型决策的通用 Web UI 自动化 CLI（Qwen3-1.7B / OpenAI 兼容）
@@ -29,12 +25,13 @@ function printHelp() {
   whart-ui sites                      查看 ~/.whart-ui/sites/ 下已配置站点
   whart-ui config show                查看当前默认配置
   whart-ui config set <k> <v>         设置默认配置 (endpoint/model/fallbackEndpoint/fallbackModel/lang)
+  whart-ui setup [选项]               一条命令初始化：同步全本机 Skill 并拉起本地开源模型
   whart-ui model pull [选项]          下载开源模型 Qwen3-1.7B-v2-open (可选 --mirror modelscope|hf)
   whart-ui model start [选项]         自动启动本机 llama-server 或 Ollama 并配置默认端点
   whart-ui model stop                 停止由 whart-ui 托管启动的本地 llama-server
   whart-ui model status               查看本地模型文件与服务状态
-  whart-ui install-skill [--target antigravity|claude|codex|agents|all] [--dir ...]
-                                      安装全局 Agent Skill（默认 ~/.gemini/config/skills/whart-ui）
+  whart-ui install-skill [--target auto|agents|antigravity|claude|codex|cursor|all] [--dir ...]
+                                      安装全局 Agent Skill（默认 auto，自动适配本机已安装的所有 Agent 目录）
 
 常用选项:
   -s, --site <alias>        使用 ~/.whart-ui/sites/<alias>.json
@@ -59,7 +56,7 @@ function printHelp() {
       --model-path <path>   指定本地 GGUF 模型路径
       --force               强制重新下载模型覆盖本地文件
       --no-use              model start 启动服务但不修改 ~/.whart-ui/config.json
-      --target <name>       Skill 安装目标 (antigravity | claude | codex | agents | all)
+      --target <name>       Skill 安装目标 (auto | agents | antigravity | claude | codex | cursor | all)
   -h, --help                显示帮助
 `);
 }
@@ -208,22 +205,33 @@ function resolveCfg(flags) {
   throw new Error("请指定 -s <站点> / --config <配置文件>，或直接提供 --url <网址>");
 }
 
+async function probeEndpointHealth(endpoint, timeoutMs = 2000) {
+  let base = "";
+  try {
+    const u = new URL(endpoint);
+    base = `${u.protocol}//${u.host}`;
+    const r = await fetch(`${base}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    const body = (await r.text()).trim();
+    if (!r.ok) {
+      return { ok: false, base, body, error: `HTTP ${r.status}` };
+    }
+    return { ok: true, base, body, error: "" };
+  } catch (e) {
+    return { ok: false, base: base || endpoint, body: "", error: e?.message || String(e) };
+  }
+}
+
 async function cmdHealth(flags, userCfg) {
   const opts = buildRunOpts(flags, userCfg);
-  const u = new URL(opts.endpoint);
-  const base = `${u.protocol}//${u.host}`;
-  let healthRes = null;
-  try {
-    const r = await fetch(`${base}/health`, { signal: AbortSignal.timeout(5000) });
-    healthRes = await r.text();
-  } catch (e) {
-    console.error(`❌ 端点不可达 (${base}/health): ${e.message}`);
+  const probe = await probeEndpointHealth(opts.endpoint, 5000);
+  if (!probe.ok) {
+    console.error(`❌ 端点不可达 (${probe.base}/health): ${probe.error}`);
     process.exitCode = 1;
     return;
   }
-  console.log(`✅ 端点健康 (${opts.endpoint}, model=${opts.model}): ${healthRes.trim()}`);
+  console.log(`✅ 端点健康 (${opts.endpoint}, model=${opts.model}): ${probe.body}`);
   try {
-    const r2 = await fetch(`${base}/v1/models`, { signal: AbortSignal.timeout(5000) });
+    const r2 = await fetch(`${probe.base}/v1/models`, { signal: AbortSignal.timeout(5000) });
     if (r2.ok) {
       const m = await r2.json();
       const ids = (m.data || m.models || []).map((x) => x.id || x.name).filter(Boolean);
@@ -264,36 +272,47 @@ function cmdConfig(pos) {
   throw new Error(`未知 config 子命令: ${action}`);
 }
 
-const SKILL_TARGET_DIRS = {
-  antigravity: path.join(os.homedir(), ".gemini", "config", "skills", "whart-ui"),
-  claude: path.join(os.homedir(), ".claude", "skills", "whart-ui"),
-  codex: path.join(os.homedir(), ".codex", "skills", "whart-ui"),
-  agents: path.join(os.homedir(), ".agents", "skills", "whart-ui"),
-};
-
-function cmdInstallSkill(flags) {
-  const srcSkill = path.join(PKG_ROOT, "skill", "SKILL.md");
-  let destDirs = [];
-  if (flags.dir) {
-    destDirs = [path.resolve(expandHome(flags.dir))];
+async function cmdInstallSkill(flags, userCfg) {
+  installSkills({
+    target: flags.target || "auto",
+    dir: flags.dir || "",
+  });
+  const opts = buildRunOpts(flags, userCfg);
+  const probe = await probeEndpointHealth(opts.endpoint, 2000);
+  if (probe.ok) {
+    console.log(`✅ 模型端点已就绪 (${opts.endpoint})，现在可以直接让 Agent 使用 whart-ui`);
   } else {
-    const target = (flags.target || "antigravity").toLowerCase();
-    if (target === "all") {
-      destDirs = Object.values(SKILL_TARGET_DIRS);
-    } else if (SKILL_TARGET_DIRS[target]) {
-      destDirs = [SKILL_TARGET_DIRS[target]];
-    } else {
-      throw new Error(
-        `未知 --target: ${flags.target}（可选: ${Object.keys(SKILL_TARGET_DIRS).join(" | ")} | all）`
-      );
-    }
+    console.log(
+      "💡 当前模型端点未就绪，可运行 whart-ui setup 一键下载并启动开源模型，或运行 whart-ui config set endpoint <url> 接入已有服务"
+    );
   }
-  for (const dir of destDirs) {
-    fs.mkdirSync(dir, { recursive: true });
-    const dest = path.join(dir, "SKILL.md");
-    fs.copyFileSync(srcSkill, dest);
-    console.log(`✅ 已安装全局 Skill -> ${dest}`);
+}
+
+async function cmdSetup(flags, userCfg) {
+  installSkills({
+    target: flags.target || "auto",
+    dir: flags.dir || "",
+  });
+  const opts = buildRunOpts(flags, userCfg);
+  const probe = await probeEndpointHealth(opts.endpoint, 2000);
+  if (probe.ok && !flags.force) {
+    console.log(`✅ 模型端点已就绪 (${opts.endpoint})，跳过下载；如需重新拉取可加 --force`);
+    await cmdHealth(flags, userCfg);
+    return;
   }
+  await pullModel({
+    mirror: flags.mirror || "auto",
+    repo: flags.repo || undefined,
+    dir: "",
+    force: Boolean(flags.force),
+  });
+  await startModel({
+    runtime: flags.runtime || "auto",
+    port: flags.port || 8890,
+    modelPath: flags.modelPath || "",
+    use: !flags.noUse,
+  });
+  await cmdHealth(flags, loadUserConfig());
 }
 
 async function executeList(tasks, cfg, opts) {
@@ -377,7 +396,9 @@ async function main() {
       throw new Error(`未知 model 子命令: ${sub}（可选: pull | start | stop | status）`);
     }
   } else if (cmd === "install-skill") {
-    cmdInstallSkill(flags);
+    await cmdInstallSkill(flags, userCfg);
+  } else if (cmd === "setup" || cmd === "init") {
+    await cmdSetup(flags, userCfg);
   } else if (cmd === "run") {
     const cfg = resolveCfg(flags);
     const goal = flags.goal || restPos.join(" ").trim();
