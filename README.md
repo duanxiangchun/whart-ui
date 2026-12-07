@@ -92,13 +92,17 @@ whart-ui sites
 whart-ui run -s myapp "新建项目，名称填 demo-01，点击取消" --headed --max-steps 16
 ```
 
-### 安装为 Antigravity 全局 Skill
+### 安装为全局 Agent Skill
+
+支持一键安装到常用 AI Agent 技能目录，自带“端点不可达时询问接入远程服务或本地下载部署（含缺失 Ollama 引导）”流程：
 
 ```bash
-whart-ui install-skill
+whart-ui install-skill                        # 默认安装至 Antigravity (~/.gemini/config/skills/whart-ui)
+whart-ui install-skill --target claude        # Claude Code (~/.claude/skills/whart-ui)
+whart-ui install-skill --target codex         # Codex (~/.codex/skills/whart-ui)
+whart-ui install-skill --target agents        # 通用 .agents (~/.agents/skills/whart-ui)
+whart-ui install-skill --target all           # 同时安装到以上全部目录
 ```
-
-默认写入 `~/.gemini/config/skills/whart-ui/SKILL.md`。
 
 ## 开源协议
 

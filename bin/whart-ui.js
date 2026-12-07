@@ -33,7 +33,8 @@ function printHelp() {
   whart-ui model start [选项]         自动启动本机 llama-server 或 Ollama 并配置默认端点
   whart-ui model stop                 停止由 whart-ui 托管启动的本地 llama-server
   whart-ui model status               查看本地模型文件与服务状态
-  whart-ui install-skill [--dir ...]  安装全局 Antigravity Skill（默认 ~/.gemini/config/skills/whart-ui）
+  whart-ui install-skill [--target antigravity|claude|codex|agents|all] [--dir ...]
+                                      安装全局 Agent Skill（默认 ~/.gemini/config/skills/whart-ui）
 
 常用选项:
   -s, --site <alias>        使用 ~/.whart-ui/sites/<alias>.json
@@ -58,6 +59,7 @@ function printHelp() {
       --model-path <path>   指定本地 GGUF 模型路径
       --force               强制重新下载模型覆盖本地文件
       --no-use              model start 启动服务但不修改 ~/.whart-ui/config.json
+      --target <name>       Skill 安装目标 (antigravity | claude | codex | agents | all)
   -h, --help                显示帮助
 `);
 }
@@ -138,6 +140,9 @@ function parseFlags(argv) {
         break;
       case "--dir":
         flags.dir = take();
+        break;
+      case "--target":
+        flags.target = take();
         break;
       case "--mirror":
         flags.mirror = take();
@@ -259,12 +264,36 @@ function cmdConfig(pos) {
   throw new Error(`未知 config 子命令: ${action}`);
 }
 
+const SKILL_TARGET_DIRS = {
+  antigravity: path.join(os.homedir(), ".gemini", "config", "skills", "whart-ui"),
+  claude: path.join(os.homedir(), ".claude", "skills", "whart-ui"),
+  codex: path.join(os.homedir(), ".codex", "skills", "whart-ui"),
+  agents: path.join(os.homedir(), ".agents", "skills", "whart-ui"),
+};
+
 function cmdInstallSkill(flags) {
-  const destDir = path.resolve(expandHome(flags.dir || path.join(os.homedir(), ".gemini", "config", "skills", "whart-ui")));
   const srcSkill = path.join(PKG_ROOT, "skill", "SKILL.md");
-  fs.mkdirSync(destDir, { recursive: true });
-  fs.copyFileSync(srcSkill, path.join(destDir, "SKILL.md"));
-  console.log(`✅ 已安装全局 Skill -> ${path.join(destDir, "SKILL.md")}`);
+  let destDirs = [];
+  if (flags.dir) {
+    destDirs = [path.resolve(expandHome(flags.dir))];
+  } else {
+    const target = (flags.target || "antigravity").toLowerCase();
+    if (target === "all") {
+      destDirs = Object.values(SKILL_TARGET_DIRS);
+    } else if (SKILL_TARGET_DIRS[target]) {
+      destDirs = [SKILL_TARGET_DIRS[target]];
+    } else {
+      throw new Error(
+        `未知 --target: ${flags.target}（可选: ${Object.keys(SKILL_TARGET_DIRS).join(" | ")} | all）`
+      );
+    }
+  }
+  for (const dir of destDirs) {
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, "SKILL.md");
+    fs.copyFileSync(srcSkill, dest);
+    console.log(`✅ 已安装全局 Skill -> ${dest}`);
+  }
 }
 
 async function executeList(tasks, cfg, opts) {

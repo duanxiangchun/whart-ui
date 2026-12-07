@@ -1,6 +1,6 @@
 {
   "name": "whart-ui",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pure model-driven Web UI automation CLI & Playwright harness powered by Qwen3-1.7B UI decision model.",
   "type": "module",
   "bin": {
