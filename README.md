@@ -1,56 +1,75 @@
 # whart-ui
 
-纯模型决策的通用 Web UI 自动化命令行工具（Node.js + Playwright），默认对接开源轻量模型 **`Qwen3-1.7B-v3-open`**（OpenAI 兼容接口）。
+Pure model-driven Web UI automation CLI (Node.js + Playwright), powered by the open-source lightweight **`Qwen3-1.7B-v3-open`** decision model (OpenAI-compatible Chat Completions API).
 
 [GitHub](https://github.com/duanxiangchun/whart-ui) · [npm](https://www.npmjs.com/package/whart-ui) · [Hugging Face](https://huggingface.co/duanxc/whart-ui-1.7b-gguf) · [ModelScope](https://modelscope.cn/models/duanxc/whart-ui-1.7b-gguf)
 
-## 快速开始
+## Quick Start
 
 ```bash
-# 1. 全局安装（自动为本机已装 AI Agent 同步全局 Skill）
+# 1. Install globally (automatically syncs the Agent Skill to installed coding agents)
 npm install -g whart-ui
 
-# 2. 一键下载 1.03 GiB 开源模型并自动用本机 llama-server 或 Ollama 启动（海外加 --mirror hf）
-whart-ui setup --mirror modelscope
+# 2. Download the 1.03 GiB GGUF model and auto-start local llama-server or Ollama
+#    (use --mirror modelscope in mainland China)
+whart-ui setup --mirror hf
 
-# 3. 运行网页任务（需本机已有 Chrome / Chromium）
-whart-ui run --url "https://example.com" "点击登录按钮并输入测试账号" --headed
+# 3. Run a browser task (requires local Chrome / Chromium)
+whart-ui run --url "https://example.com" "Click the login button and enter test credentials" --headed
 ```
 
-> 已有模型端点可直接执行 `whart-ui config set endpoint <url>` 跳过下载；需要登录的系统可将配置放入 `~/.whart-ui/sites/<alias>.json` 后用 `whart-ui run -s <alias> "<目标>"` 运行。
+> Already running an OpenAI-compatible endpoint? Skip downloading with `whart-ui config set endpoint <url>`. For authenticated apps, place site configs in `~/.whart-ui/sites/<alias>.json` and run `whart-ui run -s <alias> "<goal>"`.
 
-## 核心特点
+## Key Features
 
-- **纯模型决策**：通用 DOM/iframe/弹窗/页签与语义表单 label 抽取，支持 `click` / `fill` / `select` / `screenshot` / `done` 动作，不写死站点选择器。
-- **自适应长用例规划（`--plan auto`）**：短指令由 1.7B（~82–175ms/步）直驱；配置 `fallbackEndpoint` 后，长测试用例/多步断言任务自动拆步、执行等待与截图留证，并由纯模型核验断言与反馈闭环。
-- **大小模型接力（`--fallback`）**：日常由轻量 1.7B 驱动，连续 2 步无变化时自动切大模型救场。
-- **全量可观测报告（`--out`）**：每步记录 `candidates`（遇到的可选项）、`chosen`（实际选择）、`timings`（抽取/模型/执行耗时）、`verification`（URL/DOM/反馈变化）与 `screenshots`，方便上层平台按需筛选展示。
-- **多 Agent 开箱即用**：安装即自动写入 `~/.agents`、`~/.claude`、`~/.codex`、`~/.cursor`、`~/.gemini` 等技能目录，并在端点未就绪时引导用户接入或部署模型。
+- **Pure Model-Driven Execution**: Framework-agnostic DOM, iframe, modal, tab, classic HTML form, and semantic label extraction with viewport- and goal-aware candidate recall. Supports `click` / `fill` / `select` / `screenshot` / `done` with zero site-specific selectors.
+- **Adaptive Long-Case Planning (`--plan auto`)**: Short instructions run directly on the local 1.7B model (`~82–175 ms/step`). When `fallbackEndpoint` is configured, long multi-step test specs automatically decompose into atomic actions, waits, screenshots, and model-verified assertions.
+- **Small + Large Model Relay (`--fallback`)**: Fast 1.7B handles routine steps and automatically escalates to a larger model after 2 consecutive no-change steps.
+- **Full Observability Reports (`--out`)**: Every step logs `candidates`, `chosen`, `timings` (extract / model / action), `verification` (URL / DOM / feedback changes), and `screenshots` for downstream test platforms.
+- **Multi-Agent Ready**: Automatically installs the `whart-ui` skill into `~/.agents`, `~/.claude`, `~/.codex`, `~/.cursor`, `~/.gemini`, and other detected agent directories, with built-in destructive-action filtering.
 
-## 评测对比（同 `llama-server` `Q4_K_M` 口径，Task-Disjoint 留出集 n=87）
+## Evaluation
 
-| 模型版本 | Exact Match | 操作准确率 | 元素定位率 | 值准确率 | Select 准确率 | 中位延迟 |
+### 1. `Qwen3-1.7B-v3-open` Multi-Benchmark Suite (`581` Held-Out Steps Total)
+
+| Benchmark | Steps | `v3-open` (FP16) | `v3-open` (`Q4_K_M`, `llama-server`) | Highlights |
+|---|---:|---:|---:|---|
+| Enterprise Long-Horizon Held-Out (14–51 step login / CRUD / screenshot / RBAC) | 116 | **91.38%** (`106/116`) | **87.93%** (`102/116`, `175 ms`) | `screenshot` FP16 `11/11` / Q4 `10/11`; `100%` valid JSON |
+| Admin Forms & Tables Held-Out (Task-Disjoint) | 87 | **96.55%** (`84/87`) | **94.25%** (`82/87`, `166 ms`) | `select` **100.0%** (`11/11`), `done` **100.0%** (`20/20`) |
+| Generic Chinese UI Held-Out | 78 | **100.0%** (`78/78`) | **100.0%** (`78/78`, `82 ms`) | Zero regression on standard forms/controls |
+| Unseen English Websites Zero-Shot (`Mind2Web`, 11 unseen sites) | 300 | **64.67%** (`194/300`) | — | Op Acc `94.67%` (vs. `18.33%` untuned base) |
+
+### 2. Version Progression on Shared Held-Out Set (`llama-server` `Q4_K_M`, `n=87`)
+
+| Model | Exact Match | Op Acc | Elem Acc | Val Acc | Select Acc | Median Latency |
 |---|---:|---:|---:|---:|---:|---:|
-| `Qwen3-1.7B`（未微调基座） | 42.53% (`37/87`) | 64.37% | 46.27% | 50.00% | 45.45% (`5/11`) | 173 ms |
-| `whart-ui v1`（阶段一微调） | 72.41% (`63/87`) | 86.21% | 70.15% | 60.71% | 27.27% (`3/11`) | 166 ms |
-| `v2-open`（上一版） | 94.25% (`82/87`) | 98.85% | 92.54% | 96.43% | 90.91% (`10/11`) | 172 ms |
-| **`v3-open`（当前开源版）** | **94.25%** (`82/87`) | **98.85%** | **92.54%** | **96.43%** | **100.0%** (`11/11`) | **166 ms** |
+| `Qwen3-1.7B` (Base) | 42.53% (`37/87`) | 64.37% | 46.27% | 50.00% | 45.45% (`5/11`) | 173 ms |
+| `whart-ui v1` (Stage 1) | 72.41% (`63/87`) | 86.21% | 70.15% | 60.71% | 27.27% (`3/11`) | 166 ms |
+| `v2-open` (Previous) | 94.25% (`82/87`) | 98.85% | 92.54% | 96.43% | 90.91% (`10/11`) | 172 ms |
+| **`v3-open` (Current)** | **94.25%** (`82/87`) | **98.85%** | **92.54%** | **96.43%** | **100.0%** (`11/11`) | **166 ms** |
 
-> 注：以上为真实后台（中位 25 / 最多 50 候选元素/页）留出任务单步精确匹配。`v3-open` 在新增企业级长流程留出集（`n=116`，含登录/CRUD/截图/权限）上 `Q4_K_M` 达 **87.93%**（FP16 **91.38%**，中位 `175 ms`），通用中文 `n=78` 达 **100.0%**（`82 ms`），陌生英文站点 `n=300`（FP16）**64.67%**（未微调基座 `18.33%`）；复杂或超长多账号流程建议配合 `--plan auto --fallback`。
+> All evaluations use single-step exact match on task-disjoint held-out pages (median 25 / max 50 interactive candidates per page). For complex or long multi-account workflows, pair the local 1.7B model with `--plan auto --fallback`.
 
-## 常用命令
+## Common Commands
 
 ```bash
-whart-ui setup                       # 同步全部 Agent Skill + 按需下载启动本地模型
-whart-ui run -s <alias> "<goal>"     # 执行单条任务（--headed 可视，--fallback 兜底）
-whart-ui run --url "https://example.com" "<长用例>" --plan auto --screenshot-dir ./shots --out ./report.json
-whart-ui health                      # 检查当前模型端点健康度
-whart-ui sites                       # 查看 ~/.whart-ui/sites/ 已配置站点
-whart-ui model status | stop         # 查看 / 停止由 CLI 托管启动的本地模型服务
-whart-ui install-skill --target all  # 手动同步全局 Skill（默认 auto 自动扫描）
+whart-ui setup                       # Sync Agent Skills + download & start local model on demand
+whart-ui run -s <alias> "<goal>"     # Run a single task (--headed for visible browser, --fallback for escalation)
+whart-ui run --url "https://example.com" "<long test case>" --plan auto --screenshot-dir ./shots --out ./report.json
+whart-ui health                      # Check model endpoint health
+whart-ui sites                       # List configured sites in ~/.whart-ui/sites/
+whart-ui model status | stop         # Inspect or stop the managed local llama-server
+whart-ui install-skill --target all  # Manually sync global skills (default: auto-detect)
 ```
 
-## 协议
+## Development & Tests
 
-- CLI 工具代码（`whart-ui`）：**MIT License**
-- 配套模型权重（[`duanxc/whart-ui-1.7b-gguf`](https://huggingface.co/duanxc/whart-ui-1.7b-gguf)）：**Apache-2.0**（基于 `Qwen/Qwen3-1.7B`）
+```bash
+node --check bin/whart-ui.js src/*.js scripts/*.js
+node --test test/*.test.mjs
+```
+
+## License
+
+- CLI source code (`whart-ui`): **MIT License**
+- Model weights ([`duanxc/whart-ui-1.7b-gguf`](https://huggingface.co/duanxc/whart-ui-1.7b-gguf)): **Apache-2.0** (fine-tuned from `Qwen/Qwen3-1.7B`)
