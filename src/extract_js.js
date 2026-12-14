@@ -443,7 +443,7 @@ export const EXTRACT_FN = (args) => {
     if (fl) return fl;
     let cur = e.parentElement;
     const stopTags = { FORM: 1, TR: 1, TBODY: 1, TABLE: 1, BODY: 1, HTML: 1 };
-    const mainFieldSel = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea, select';
+    const mainFieldSel = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]):not([type=file]), textarea, select';
     for (let depth = 0; depth < 3 && cur && cur.nodeType === 1; depth++) {
       if (stopTags[cur.tagName]) break;
       let fieldCount = 0;
@@ -1245,6 +1245,7 @@ export const EXTRACT_FN = (args) => {
       }
       const tag = e.tagName.toLowerCase();
       const type = (e.getAttribute('type') || '').toLowerCase();
+      if (tag === 'input' && type === 'hidden') return;
 
       // 只读幽灵 input（select 容器内的输入框）：容器已作为 select 候选补收，这里跳过 input 本身。
       // 通用信号：readonly / aria-haspopup / 位于 select 容器祖先内（不依赖框架类名）。
@@ -1282,15 +1283,19 @@ export const EXTRACT_FN = (args) => {
 
       // ---- 角色 ----
       const explicitRole = g(e, 'role');
+      const isButtonInput = tag === 'input' &&
+        (type === 'submit' || type === 'button' || type === 'reset' || type === 'image' || type === 'file');
       let role = explicitRole;
       if (!role) {
         // T23 通用下拉/选项优先（框架无关信号，替代原 el-select/ant-select 硬编码）
         if (isOptionLike(e)) role = 'option';
         else if (isSelectLike(e)) role = 'combobox';
         else if (tag === 'input') {
-          if (type === 'password') role = 'textbox';
+          if (isButtonInput) role = 'button';
           else if (type === 'checkbox') role = 'checkbox';
           else if (type === 'radio') role = 'radio';
+          else if (type === 'range') role = 'slider';
+          else if (type === 'search') role = 'searchbox';
           else role = 'textbox';
         } else if (tag === 'textarea' || e.getAttribute('contenteditable') !== null) role = 'textbox';
         else if (e.classList.contains('el-checkbox') || e.classList.contains('ant-checkbox-wrapper')) role = 'checkbox';
@@ -1331,7 +1336,7 @@ export const EXTRACT_FN = (args) => {
       // 否则"前往"与搜索提交撞名，模型点跳页按钮破坏已过滤列表（rp-05 根因）
       let ownLbl = own;
       try {
-        if (e.closest('[class*=pagination], [role=navigation], .arco-pagination-jumper')) {
+        if (e.closest('[class*=pagination], .el-pager, .arco-pagination-jumper, [role=navigation][aria-label*=pagination i], [role=navigation][aria-label*=分页]')) {
           ownLbl = own ? ('跳页' + own) : own;
         }
       } catch (err3) {}
@@ -1342,7 +1347,8 @@ export const EXTRACT_FN = (args) => {
       const lf = labelForText(e);
       const wl = wrappingLabelText(e);
       const fl = genericFieldLabel(e);
-      const isField = tag === 'input' || tag === 'textarea' || tag === 'select' ||
+      const isField = (tag === 'input' && !isButtonInput && type !== 'checkbox' && type !== 'radio' && type !== 'range') ||
+                      tag === 'textarea' || tag === 'select' ||
                       isSelectLike(e) || e.getAttribute('contenteditable') !== null;
       let label = '', labelSource = '';
       if (isGroup) {
@@ -1361,6 +1367,19 @@ export const EXTRACT_FN = (args) => {
         else if (lf) { label = lf; labelSource = 'label[for]'; }
         else if (fl) { label = fl; labelSource = 'form-item-label'; }
         else if (ttl) { label = ttl; labelSource = 'title'; }
+      } else if (isButtonInput) {
+        const btnVal = clip((e.value || '').toString(), maxLabel);
+        const imgAlt = type === 'image' ? clip(g(e, 'alt'), maxLabel) : '';
+        if (imgAlt) { label = imgAlt; labelSource = 'input-alt'; }
+        else if (btnVal) { label = btnVal; labelSource = 'input-value'; }
+        else if (aria) { label = aria; labelSource = 'aria-label'; }
+        else if (ariaBy) { label = ariaBy; labelSource = 'aria-labelledby'; }
+        else if (ttl) { label = ttl; labelSource = 'title'; }
+        else if (lf) { label = lf; labelSource = 'label[for]'; }
+        else if (wl) { label = wl; labelSource = 'wrapping-label'; }
+        else if (fl) { label = fl; labelSource = 'form-item-label'; }
+        else if (type === 'submit') { label = 'Submit'; labelSource = 'input-default'; }
+        else if (type === 'reset') { label = 'Reset'; labelSource = 'input-default'; }
       } else if (isField) {
         if (aria) { label = aria; labelSource = 'aria-label'; }
         else if (ariaBy) { label = ariaBy; labelSource = 'aria-labelledby'; }
@@ -1438,6 +1457,14 @@ export const EXTRACT_FN = (args) => {
       // T31：噪声候选过滤（语言/logo/侧栏折叠；config 可覆盖）
       if (isNoiseCandidate(e, label)) return;
 
+      const inDlg = inVisibleDialog(e);
+      let inChrome = false;
+      try {
+        inChrome = !isMenu && !inDlg &&
+          !e.closest('main, [role=main], article, form') &&
+          !!e.closest('header, [role=banner], footer, [role=contentinfo], nav:not([class*=pagination])');
+      } catch (err) {}
+
       order += 1;
       const attr = token + '-' + order;
       try { e.setAttribute('data-dsh-idx', attr); } catch (err) {}
@@ -1469,7 +1496,8 @@ export const EXTRACT_FN = (args) => {
         hidden: !!vis.hidden,
         hidden_reason: vis.hidden ? vis.reason : '',
         in_viewport: inViewport,
-        in_dialog: inVisibleDialog(e),
+        in_dialog: inDlg,
+        in_chrome: inChrome,
         rect: {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height)},
         node_path: nodePathOf(e, rootInfo),
         container_path: containerPathOf(e, isMenu, isGroup ? 'group' : (isLeaf ? 'leaf' : null), chain, row),

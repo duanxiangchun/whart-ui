@@ -250,16 +250,182 @@ function candState(c) {
   return flags.join(",");
 }
 
-export function candidatesToElements(cands, maxItems = 50) {
+const GOAL_EN_STOPWORDS = new Set([
+  "click", "fill", "type", "select", "open", "go", "to", "the", "and", "for", "with",
+  "from", "into", "button", "input", "link", "page", "wait", "assert", "screenshot",
+  "true", "false", "step", "goal", "please", "check", "verify", "then", "user",
+  "enter", "submit", "confirm", "cancel", "item", "field", "text", "value",
+]);
+
+const GOAL_ZH_SPLIT_RE =
+  /(?:点击|填写|输入|选择|打开|进入|等待|断言|截图|留证|按钮|输入框|页面|验证|检查|然后|并且|以及|或者|请|按|执行步骤|测试目标|用例描述|预期|的|了|在|到|并|中|上|下|里|后|前|是|否|为)/g;
+
+const QUOTED_PHRASE_RE = /["'「“《]([^"'」”》\n]{2,40})["'」”》]/g;
+
+export function extractGoalTerms(goal) {
+  const g = String(goal || "");
+  if (!g.trim()) return { phrases: [], words: [], zhBigrams: [] };
+
+  const phrases = [];
+  const seenPhrase = new Set();
+  QUOTED_PHRASE_RE.lastIndex = 0;
+  let m;
+  while ((m = QUOTED_PHRASE_RE.exec(g)) !== null) {
+    const p = m[1].replace(/\s+/g, " ").trim().toLowerCase();
+    if (p.length >= 2 && !seenPhrase.has(p)) {
+      seenPhrase.add(p);
+      phrases.push(p);
+    }
+  }
+
+  const words = [];
+  const seenWord = new Set();
+  for (const tok of g.toLowerCase().match(/[a-z0-9][a-z0-9_-]{1,}/g) || []) {
+    if (GOAL_EN_STOPWORDS.has(tok) || /^\d+$/.test(tok)) continue;
+    if (!seenWord.has(tok)) {
+      seenWord.add(tok);
+      words.push(tok);
+    }
+  }
+
+  const zhBigrams = [];
+  const seenBg = new Set();
+  const zhOnly = g.replace(/[^\u4e00-\u9fa5]/g, " ").replace(GOAL_ZH_SPLIT_RE, " ");
+  for (const chunk of zhOnly.split(/\s+/)) {
+    if (chunk.length < 2) continue;
+    if (chunk.length <= 12 && !seenPhrase.has(chunk)) {
+      seenPhrase.add(chunk);
+      phrases.push(chunk);
+    }
+    for (let i = 0; i <= chunk.length - 2 && zhBigrams.length < 24; i++) {
+      const bg = chunk.slice(i, i + 2);
+      if (!seenBg.has(bg)) {
+        seenBg.add(bg);
+        zhBigrams.push(bg);
+      }
+    }
+  }
+
+  return {
+    phrases: phrases.slice(0, 12),
+    words: words.slice(0, 20),
+    zhBigrams,
+  };
+}
+
+function scoreCandidateForGoal(c, terms) {
+  if (!terms.phrases.length && !terms.words.length && !terms.zhBigrams.length) return 0;
+  const hay = [
+    c.label,
+    c.placeholder,
+    c.value,
+    c.aria_label,
+    c.title_attr,
+    ...(Array.isArray(c.row_ctx) ? c.row_ctx : []),
+    ...(Array.isArray(c.collapsed_children) ? c.collapsed_children : []),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  if (!hay) return 0;
+
+  let score = 0;
+  let phraseHits = 0;
+  for (const p of terms.phrases) {
+    if (hay.includes(p)) {
+      score += 12;
+      if (++phraseHits >= 3) break;
+    }
+  }
+  let wordHits = 0;
+  for (const w of terms.words) {
+    if (hay.includes(w)) {
+      score += 4;
+      if (++wordHits >= 4) break;
+    }
+  }
+  let bgHits = 0;
+  for (const bg of terms.zhBigrams) {
+    if (hay.includes(bg)) {
+      score += 1.5;
+      if (++bgHits >= 6) break;
+    }
+  }
+  return score;
+}
+
+export function candidatesToElements(cands, maxItems = 50, goal = "") {
   const elements = [];
   const idMap = new Map();
   const list = cands || [];
   let slice;
   if (list.length > maxItems) {
-    const navCands = list.filter((c) => Boolean(c.in_global_menu && !c.hidden));
-    const nonNav = list.filter((c) => !(c.in_global_menu && !c.hidden));
-    const navReserve = Math.min(12, navCands.length);
-    slice = [...nonNav.slice(0, maxItems - navReserve), ...navCands.slice(0, navReserve)];
+    const picked = [];
+    const pickedSet = new Set();
+    const isDialogOrOpt = (c) => {
+      const role = String(c.role || "").toLowerCase();
+      return Boolean(c.in_dialog || c.kind === "select_option" || role === "option" || role === "treeitem");
+    };
+    const isVisibleNav = (c) => Boolean((c.in_global_menu || c.global_nav) && !c.hidden);
+
+    // 1. 优先保留弹窗与下拉选项
+    for (let i = 0; i < list.length && picked.length < maxItems; i++) {
+      if (isDialogOrOpt(list[i])) {
+        picked.push(i);
+        pickedSet.add(i);
+      }
+    }
+
+    // 2. 目标词相关候选召回补位（无偏服务：确保 50 名以后的目标控件可进入模型视野）
+    const terms = extractGoalTerms(goal);
+    const recallCap = Math.min(18, Math.floor(maxItems * 0.36));
+    if (terms.phrases.length || terms.words.length || terms.zhBigrams.length) {
+      const scored = [];
+      for (let i = 0; i < list.length; i++) {
+        if (pickedSet.has(i)) continue;
+        const s = scoreCandidateForGoal(list[i], terms);
+        if (s > 0) scored.push({ idx: i, score: s });
+      }
+      scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+      for (const item of scored) {
+        if (picked.length >= maxItems) break;
+        if (picked.length >= recallCap && !isDialogOrOpt(list[item.idx])) {
+          // 即使弹窗已占部分名额，也仅限制额外召回槽位不超过 recallCap
+          const extraRecalled = picked.filter((pi) => !isDialogOrOpt(list[pi])).length;
+          if (extraRecalled >= recallCap) break;
+        }
+        picked.push(item.idx);
+        pickedSet.add(item.idx);
+      }
+    }
+
+    // 3. 保留适量可见导航槽位
+    const navCap = Math.min(10, maxItems - picked.length);
+    let navAdded = 0;
+    for (let i = 0; i < list.length && picked.length < maxItems && navAdded < navCap; i++) {
+      if (!pickedSet.has(i) && isVisibleNav(list[i])) {
+        picked.push(i);
+        pickedSet.add(i);
+        navAdded++;
+      }
+    }
+
+    // 4. 其余名额按 rankCandidates 顺位填满（视口内主内容区优先）
+    for (let i = 0; i < list.length && picked.length < maxItems; i++) {
+      if (!pickedSet.has(i)) {
+        picked.push(i);
+        pickedSet.add(i);
+      }
+    }
+
+    // 5. 按弹窗/主内容/导航的自然分布顺序排列后编号 e1..eN
+    const orderBucket = (c) => {
+      if (isDialogOrOpt(c)) return 0;
+      if (c.in_global_menu || c.global_nav) return 2;
+      return 1;
+    };
+    picked.sort((ia, ib) => orderBucket(list[ia]) - orderBucket(list[ib]) || ia - ib);
+    slice = picked.map((i) => list[i]);
   } else {
     slice = list.slice(0, maxItems);
   }

@@ -4,11 +4,16 @@ import path from "node:path";
 import { expandHome } from "./config_store.js";
 import { DEFAULT_CONFIG, EXTRACT_FN } from "./extract_js.js";
 
-const DESTRUCTIVE_WORDS = [
-  "删除", "作废", "批量作废", "清空", "销毁", "移除", "停用", "禁用", "撤回", "终止",
-  "delete", "remove", "destroy", "clear all",
-];
-const WRITE_INTENT_WORDS = ["删除", "作废", "清空", "移除", "停用", "禁用", "撤回", "终止", "delete", "remove"];
+const DESTRUCTIVE_ZH_RE = /(?:批量)?删除|(?:批量)?作废|清空|销毁|移除|停用|禁用|撤回|终止|注销/;
+const DESTRUCTIVE_EN_RE =
+  /\b(?:delete|remove|destroy|purge|wipe|revoke|deactivate|disable|terminate|drop|clear\s+all|reset\s+all)\b/i;
+const DESTRUCTIVE_ZH_G_RE = /(?:批量)?删除|(?:批量)?作废|清空|销毁|移除|停用|禁用|撤回|终止|注销/g;
+const DESTRUCTIVE_EN_G_RE =
+  /\b(?:delete|remove|destroy|purge|wipe|revoke|deactivate|disable|terminate|drop|clear\s+all|reset\s+all)\b/gi;
+const SAFE_READONLY_TOKENS_RE =
+  /已删除|已作废|已停用|已禁用|已撤回|删除记录|删除日志|回收站|废纸篓|\b(?:undelete|deleted|removed|disabled|trash|recycle\s*bin)\b/gi;
+const NEGATION_PREFIX_RE =
+  /(?:不要点|不要|别点|别|禁止|切勿|勿|不可|不能|无需|不必|avoid|never|without|do\s+not|don't|dont|not\s+to|no)\s*$/i;
 
 function isPlainObject(v) {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
@@ -86,12 +91,21 @@ function assignIds(candidates) {
   }
 }
 
-function rankCandidates(candidates) {
+export function rankCandidates(candidates) {
   const ordered = [...candidates].sort((a, b) => {
     const bucket = (c) => {
+      const role = String(c.role || "").toLowerCase();
+      if (c.in_dialog || c.kind === "select_option" || role === "option" || role === "treeitem") {
+        return 0;
+      }
       const hidden = Boolean(c.hidden);
       const nav = Boolean(c.global_nav || c.in_global_menu);
-      return !nav ? 0 : !hidden ? 2 : 3;
+      const chrome = Boolean(c.in_chrome);
+      const inVp = c.in_viewport !== false;
+      if (!nav && !chrome) return inVp ? 1 : 2;
+      if (chrome && !nav && inVp) return 3;
+      if ((nav && !hidden) || (chrome && !nav && !inVp)) return 4;
+      return 5;
     };
     const ba = bucket(a);
     const bb = bucket(b);
@@ -215,13 +229,31 @@ export class Extractor {
   }
 }
 
-function isDestructive(cand, goal, allowDestructive) {
+function goalAuthorizesDestructive(goal) {
+  const g = String(goal || "");
+  for (const re of [DESTRUCTIVE_ZH_G_RE, DESTRUCTIVE_EN_G_RE]) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(g)) !== null) {
+      const prefix = g.slice(Math.max(0, m.index - 16), m.index);
+      if (!NEGATION_PREFIX_RE.test(prefix)) return true;
+    }
+  }
+  return false;
+}
+
+export function isDestructive(cand, goal, allowDestructive = false) {
   if (allowDestructive) return false;
-  if (cand.in_global_menu || cand.needs_expand) return false;
-  const label = String(cand.label || "").toLowerCase();
-  if (!DESTRUCTIVE_WORDS.some((w) => label.includes(w))) return false;
-  const g = String(goal || "").toLowerCase();
-  return !WRITE_INTENT_WORDS.some((w) => g.includes(w));
+  const rawText = [cand?.label, cand?.aria_label, cand?.title_attr]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+  if (!rawText) return false;
+  const effectiveText = rawText.replace(SAFE_READONLY_TOKENS_RE, " ");
+  if (!DESTRUCTIVE_ZH_RE.test(effectiveText) && !DESTRUCTIVE_EN_RE.test(effectiveText)) {
+    return false;
+  }
+  return !goalAuthorizesDestructive(goal);
 }
 
 export function filterCandidates(cands, goal, allowDestructive = false) {

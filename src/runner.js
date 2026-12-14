@@ -582,12 +582,13 @@ export async function runTask(task, cfg, opts, sharedBrowser = null) {
   const browser = sharedBrowser || (await launchBrowser(!opts.headed));
   rec.timings.launch_ms = sharedBrowser ? 0 : Math.round(performance.now() - tLaunch0);
 
-  async function extractStepSnapshot(page) {
+  async function extractStepSnapshot(page, stepGoal = "") {
     const tEx0 = performance.now();
     await clearTokens(page);
     const ext = await ex.extractPage(page);
-    const cands = filterCandidates(ext.candidates || [], task.goal, Boolean(opts.allowDestructive));
-    const { elements, idMap } = candidatesToElements(cands, 50);
+    const safetyGoal = stepGoal && stepGoal !== task.goal ? `${task.goal}\n${stepGoal}` : task.goal;
+    const cands = filterCandidates(ext.candidates || [], safetyGoal, Boolean(opts.allowDestructive));
+    const { elements, idMap } = candidatesToElements(cands, 50, stepGoal || task.goal);
     const extractMs = Math.round(performance.now() - tEx0);
     rec.timings.extract_total_ms += extractMs;
     return { ext, elements, idMap, extractMs };
@@ -606,7 +607,7 @@ export async function runTask(task, cfg, opts, sharedBrowser = null) {
     }
   ) {
     const tStep0 = performance.now();
-    const { ext, elements, idMap, extractMs } = await extractStepSnapshot(page);
+    const { ext, elements, idMap, extractMs } = await extractStepSnapshot(page, stepGoal);
     const bUrl = page.url();
     const pageTitle = ext.report?.title || "";
     const beforeFeedback = ext.report?.feedback || [];
@@ -913,7 +914,7 @@ export async function runTask(task, cfg, opts, sharedBrowser = null) {
 
     let planSteps = [];
     if (wantsPlan && plannerEp) {
-      const initSnap = await extractStepSnapshot(page);
+      const initSnap = await extractStepSnapshot(page, task.goal);
       const tPlan0 = performance.now();
       const planRes = await planTaskSteps(
         task.goal,
@@ -1039,7 +1040,7 @@ export async function runTask(task, cfg, opts, sharedBrowser = null) {
         if (sub.kind === "assert") {
           stepCounter += 1;
           const tS0 = performance.now();
-          const snap = await extractStepSnapshot(page);
+          const snap = await extractStepSnapshot(page, sub.goal || task.goal);
           const validationMessages = await collectValidationMessages(page);
           const curUrl = page.url();
           const curTitle = snap.ext.report?.title || "";

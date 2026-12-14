@@ -107,7 +107,7 @@ async function downloadFile(url, destPath, { expectedMd5 = "", showProgress = tr
   const partPath = `${destPath}.part`;
   const res = await fetch(url, {
     redirect: "follow",
-    headers: { "User-Agent": "whart-ui/0.2.0" },
+    headers: { "User-Agent": "whart-ui/0.2.1" },
   });
   if (!res.ok || !res.body) {
     throw new Error(`HTTP ${res.status} (${res.statusText || "download failed"})`);
