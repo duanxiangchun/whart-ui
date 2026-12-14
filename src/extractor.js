@@ -148,6 +148,16 @@ export class Extractor {
     const mainFrame = page.mainFrame();
     const candidates = [];
 
+    const mainReport = {
+      url: page.url(),
+      title: "",
+      feedback: [],
+      visible_lines: [],
+      validation_errors: [],
+    };
+    const seenFeedback = new Set();
+    const seenLines = new Set();
+
     for (let fi = 0; fi < frames.length; fi++) {
       const frame = frames[fi];
       const isMain = frame === mainFrame;
@@ -156,6 +166,30 @@ export class Extractor {
         res = await frame.evaluate(EXTRACT_FN, [jsCfg]);
       } catch {
         continue;
+      }
+      const rep = res && res.report ? res.report : null;
+      if (rep) {
+        if (isMain) {
+          mainReport.url = rep.url || page.url();
+          mainReport.title = rep.title || "";
+        }
+        for (const fb of rep.feedback || []) {
+          if (!seenFeedback.has(fb) && mainReport.feedback.length < 10) {
+            seenFeedback.add(fb);
+            mainReport.feedback.push(fb);
+          }
+        }
+        for (const ln of rep.visible_lines || []) {
+          if (!seenLines.has(ln) && mainReport.visible_lines.length < 150) {
+            seenLines.add(ln);
+            mainReport.visible_lines.push(ln);
+          }
+        }
+        for (const ve of rep.validation_errors || []) {
+          if (mainReport.validation_errors.length < 10) {
+            mainReport.validation_errors.push(ve);
+          }
+        }
       }
       const cands = res && Array.isArray(res.candidates) ? res.candidates : [];
       const frameUrl = frame.url();
@@ -177,7 +211,7 @@ export class Extractor {
         c.rank = idx + 1;
       });
     }
-    return { candidates: ordered };
+    return { candidates: ordered, report: mainReport };
   }
 }
 

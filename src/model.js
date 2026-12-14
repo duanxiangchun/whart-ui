@@ -12,8 +12,8 @@ import {
 } from "./config_store.js";
 
 export const DEFAULT_MODEL_REPO = "duanxc/whart-ui-1.7b-gguf";
-export const DEFAULT_GGUF_FILE = "Qwen3-1.7B-v2-open.Q4_K_M.gguf";
-export const DEFAULT_GGUF_MD5 = "cc68b48ecb55cd7a409b498eb77ed196";
+export const DEFAULT_GGUF_FILE = "Qwen3-1.7B-v3-open.Q4_K_M.gguf";
+export const DEFAULT_GGUF_MD5 = "b5ba1fcece6de85bfd8ca8ffba1ab999";
 export const DEFAULT_OLLAMA_MODEL = "whart-ui-1.7b";
 export const DEFAULT_LLAMA_ALIAS = "qwen3-ui-17b";
 export const MODEL_PID_FILE = path.join(HOME_DIR, "model.pid");
@@ -107,7 +107,7 @@ async function downloadFile(url, destPath, { expectedMd5 = "", showProgress = tr
   const partPath = `${destPath}.part`;
   const res = await fetch(url, {
     redirect: "follow",
-    headers: { "User-Agent": "whart-ui/0.1.0" },
+    headers: { "User-Agent": "whart-ui/0.2.0" },
   });
   if (!res.ok || !res.body) {
     throw new Error(`HTTP ${res.status} (${res.statusText || "download failed"})`);

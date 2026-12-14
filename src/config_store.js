@@ -13,9 +13,13 @@ export const DEFAULT_USER_CONFIG = {
   model: "qwen3-ui-17b",
   apiKey: "",
   fallbackEndpoint: "",
-  fallbackModel: "qwen3.8-27b",
+  fallbackModel: "qwen4-35b",
   fallbackApiKey: "",
   lang: "zh",
+  planMode: "auto",
+  maxGoalChars: 2000,
+  screenshotDir: "",
+  screenshotMode: "on-demand",
 };
 
 export function expandHome(p) {

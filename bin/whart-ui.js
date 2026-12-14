@@ -9,6 +9,7 @@ import {
   resolveSiteConfigPath,
   saveUserConfig,
 } from "../src/config_store.js";
+import { DEFAULT_FALLBACK_MODEL } from "../src/client.js";
 import { buildMinimalConfig, loadConfig } from "../src/extractor.js";
 import { pullModel, startModel, statusModel, stopModel } from "../src/model.js";
 import { runTask } from "../src/runner.js";
@@ -26,7 +27,7 @@ function printHelp() {
   whart-ui config show                查看当前默认配置
   whart-ui config set <k> <v>         设置默认配置 (endpoint/model/fallbackEndpoint/fallbackModel/lang)
   whart-ui setup [选项]               一条命令初始化：同步全本机 Skill 并拉起本地开源模型
-  whart-ui model pull [选项]          下载开源模型 Qwen3-1.7B-v2-open (可选 --mirror modelscope|hf)
+  whart-ui model pull [选项]          下载开源模型 Qwen3-1.7B-v3-open (可选 --mirror modelscope|hf)
   whart-ui model start [选项]         自动启动本机 llama-server 或 Ollama 并配置默认端点
   whart-ui model stop                 停止由 whart-ui 托管启动的本地 llama-server
   whart-ui model status               查看本地模型文件与服务状态
@@ -40,6 +41,12 @@ function printHelp() {
       --goal <text>         自然语言目标（也可直接作为 run 的位置参数）
       --headed              有头模式（弹出 Chrome 窗口实时观察）
       --max-steps <n>       最大步数（默认 12）
+      --timeout-ms <n>      单次模型请求超时毫秒数（默认 12000）
+      --max-goal-chars <n>  目标文本截断上限（默认 2000，0 表示不截断）
+      --plan [auto|on|off]  长用例拆步规划模式（默认 auto：有强模型端点且为长/多步用例时自动拆步）
+      --no-plan             禁用拆步规划（等价于 --plan off）
+      --screenshot-dir <d>  截图保存目录（默认写入 --out 同级或系统临时目录）
+      --screenshot-mode <m> 截图模式 (on-demand | every-step | final，默认 on-demand)
       --fresh-login         强制重新表单登录并刷新 storage_state
       --endpoint <url>      主模型 OpenAI Chat Completions 端点
       --model <name>        主模型名称（默认 qwen3-ui-17b）
@@ -123,6 +130,32 @@ function parseFlags(argv) {
       case "--max-steps":
         flags.maxSteps = Number(take()) || 12;
         break;
+      case "--timeout-ms":
+        flags.timeoutMs = Number(take()) || 12000;
+        break;
+      case "--max-goal-chars": {
+        const rawN = take();
+        flags.maxGoalChars = rawN === "" ? 2000 : Number(rawN);
+        break;
+      }
+      case "--plan": {
+        const next = i + 1 < argv.length ? argv[i + 1] : "";
+        if (["auto", "on", "off"].includes(String(next).toLowerCase())) {
+          flags.planMode = String(argv[++i]).toLowerCase();
+        } else {
+          flags.planMode = "on";
+        }
+        break;
+      }
+      case "--no-plan":
+        flags.planMode = "off";
+        break;
+      case "--screenshot-dir":
+        flags.screenshotDir = take();
+        break;
+      case "--screenshot-mode":
+        flags.screenshotMode = take();
+        break;
       case "--headed":
         flags.headed = true;
         break;
@@ -172,19 +205,40 @@ function parseFlags(argv) {
 function buildRunOpts(flags, userCfg) {
   const endpoint = flags.endpoint || process.env.WHART_UI_ENDPOINT || userCfg.endpoint;
   const model = flags.model || process.env.WHART_UI_MODEL || userCfg.model;
+  const planMode = String(
+    flags.planMode || process.env.WHART_UI_PLAN_MODE || userCfg.planMode || "auto"
+  ).toLowerCase();
+  const configuredFbEndpoint = process.env.WHART_UI_FALLBACK_ENDPOINT || userCfg.fallbackEndpoint || "";
   const fbEndpoint =
     flags.fallbackEndpoint ||
-    (flags.fallback ? process.env.WHART_UI_FALLBACK_ENDPOINT || userCfg.fallbackEndpoint : "");
-  const fbModel = flags.fallbackModel || process.env.WHART_UI_FALLBACK_MODEL || userCfg.fallbackModel || "qwen3.8-27b";
+    (flags.fallback ? configuredFbEndpoint : "");
+  const plannerEndpoint =
+    planMode === "off" ? "" : flags.fallbackEndpoint || configuredFbEndpoint;
+  const fbModel = flags.fallbackModel || process.env.WHART_UI_FALLBACK_MODEL || userCfg.fallbackModel || DEFAULT_FALLBACK_MODEL;
+  const maxGoalCharsRaw = flags.maxGoalChars !== undefined ? flags.maxGoalChars : userCfg.maxGoalChars;
+  const maxGoalChars = Number.isFinite(Number(maxGoalCharsRaw)) ? Number(maxGoalCharsRaw) : 2000;
+  const screenshotMode = String(flags.screenshotMode || userCfg.screenshotMode || "on-demand").toLowerCase();
+  if (!["on-demand", "every-step", "final"].includes(screenshotMode)) {
+    throw new Error(`不支持的 --screenshot-mode: ${screenshotMode}（可选: on-demand | every-step | final）`);
+  }
+  if (!["auto", "on", "off"].includes(planMode)) {
+    throw new Error(`不支持的 --plan 模式: ${planMode}（可选: auto | on | off）`);
+  }
   return {
     endpoint,
     model,
     apiKey: flags.apiKey || process.env.QWEN_UI_API_KEY || userCfg.apiKey || "",
     fallbackEndpoint: fbEndpoint,
+    plannerEndpoint,
     fallbackModel: fbModel,
     fallbackApiKey: flags.fallbackApiKey || userCfg.fallbackApiKey || "",
     lang: flags.lang || userCfg.lang || "zh",
     maxSteps: flags.maxSteps || 12,
+    timeoutMs: flags.timeoutMs || Number(process.env.WHART_UI_TIMEOUT_MS) || 12000,
+    maxGoalChars,
+    planMode,
+    screenshotDir: flags.screenshotDir || process.env.WHART_UI_SCREENSHOT_DIR || userCfg.screenshotDir || "",
+    screenshotMode,
     headed: Boolean(flags.headed),
     allowDestructive: Boolean(flags.allowDestructive),
     freshLogin: Boolean(flags.freshLogin),
@@ -315,6 +369,25 @@ async function cmdSetup(flags, userCfg) {
   await cmdHealth(flags, loadUserConfig());
 }
 
+function printTaskSummary(rec) {
+  const tm = rec.timings || {};
+  const breakdown = `extract=${tm.extract_total_ms ?? 0}ms, model=${tm.model_total_ms ?? 0}ms, action=${tm.action_total_ms ?? 0}ms`;
+  console.log(
+    `📊 结果: terminated_by=${rec.terminated_by} steps=${rec.steps} elapsed=${rec.elapsed_ms}ms (${breakdown})` +
+      (rec.error ? ` error=${rec.error}` : "")
+  );
+  if (rec.assertions && rec.assertions.length) {
+    const failedAsserts = rec.assertions.filter((a) => !a.pass);
+    console.log(
+      `🔎 断言: ${rec.assertions.length - failedAsserts.length}/${rec.assertions.length} 通过` +
+        (failedAsserts.length ? `；失败项：${failedAsserts.map((a) => `${a.goal}(${a.reason})`).join("; ")}` : "")
+    );
+  }
+  if (rec.screenshots && rec.screenshots.length) {
+    console.log(`📸 截图 (${rec.screenshots.length} 张): ${rec.screenshots.map((s) => s.path).join(", ")}`);
+  }
+}
+
 async function executeList(tasks, cfg, opts) {
   const results = [];
   if (tasks.length > 1) {
@@ -324,10 +397,7 @@ async function executeList(tasks, cfg, opts) {
         console.log(`\n▶ [${t.task_id || "single"}] ${t.goal}`);
         const rec = await runTask(t, cfg, opts, sharedBrowser);
         results.push(rec);
-        console.log(
-          `📊 结果: terminated_by=${rec.terminated_by} steps=${rec.steps} elapsed=${rec.elapsed_ms}ms` +
-            (rec.error ? ` error=${rec.error}` : "")
-        );
+        printTaskSummary(rec);
       }
     } finally {
       await sharedBrowser.close().catch(() => {});
@@ -337,10 +407,7 @@ async function executeList(tasks, cfg, opts) {
       console.log(`\n▶ [${t.task_id || "single"}] ${t.goal}`);
       const rec = await runTask(t, cfg, opts);
       results.push(rec);
-      console.log(
-        `📊 结果: terminated_by=${rec.terminated_by} steps=${rec.steps} elapsed=${rec.elapsed_ms}ms` +
-          (rec.error ? ` error=${rec.error}` : "")
-      );
+      printTaskSummary(rec);
     }
   }
   if (opts.out) {
@@ -348,6 +415,10 @@ async function executeList(tasks, cfg, opts) {
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, JSON.stringify({ results }, null, 2), "utf8");
     console.log(`\n💾 已保存结果 -> ${opts.out}`);
+  }
+  const hasFailure = results.some((r) => ["exception", "assertion_failed"].includes(r.terminated_by));
+  if (hasFailure) {
+    process.exitCode = 1;
   }
 }
 

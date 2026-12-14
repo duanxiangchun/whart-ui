@@ -136,6 +136,11 @@ export const DEFAULT_CONFIG = {
       "[role=switch]",
       "[role=combobox]",
       "[role=textbox]",
+      "[role=searchbox]",
+      "[role=treeitem]",
+      "[role=slider]",
+      "[role=spinbutton]",
+      "summary",
       ".el-button",
       ".el-select",
       ".el-input__inner",
@@ -361,19 +366,105 @@ export const EXTRACT_FN = (args) => {
   // ---------- 语义 label ----------
   const FORM_ITEM_SEL = '.el-form-item, .ant-form-item, .n-form-item, .t-form__item, .arco-form-item';
   const ITEM_LABEL_SEL = '.el-form-item__label, .ant-form-item-label, .n-form-item-label, .t-form__label, .arco-form-item-label';
+  const stripReqMarks = (s) => {
+    let t = clean(s);
+    t = t.replace(/^[*•·\s]+/, '').replace(/[*:\uFF1A\s]+$/, '').trim();
+    return clip(t, 45);
+  };
+  const rootOf = (e) => {
+    try { return (e && e.getRootNode) ? e.getRootNode() : doc; } catch (err) { return doc; }
+  };
   const labelForText = (e) => {
     if (!e.id) return '';
-    let labels = [];
-    try { labels = [...doc.querySelectorAll('label[for]')]; } catch (err) { return ''; }
-    const l = labels.find((x) => x.getAttribute('for') === e.id);
-    return l ? clip(l.innerText || l.textContent, 45) : '';
+    const rootsToCheck = [];
+    const r = rootOf(e);
+    if (r && r.querySelectorAll) rootsToCheck.push(r);
+    if (r !== doc) rootsToCheck.push(doc);
+    for (const rt of rootsToCheck) {
+      try {
+        const labels = [...rt.querySelectorAll('label[for]')];
+        const l = labels.find((x) => x.getAttribute('for') === e.id);
+        if (l) {
+          const txt = stripReqMarks(l.innerText || l.textContent);
+          if (txt) return txt;
+        }
+      } catch (err) {}
+    }
+    return '';
+  };
+  const ariaLabelledByText = (e) => {
+    const rawIds = clean(e.getAttribute('aria-labelledby') || '');
+    if (!rawIds) return '';
+    const r = rootOf(e);
+    const parts = [];
+    for (const id of rawIds.split(/\s+/)) {
+      if (!id) continue;
+      let target = null;
+      try { if (r && r.getElementById) target = r.getElementById(id); } catch (err) {}
+      if (!target) { try { target = doc.getElementById(id); } catch (err) {} }
+      if (target) {
+        const txt = stripReqMarks(target.innerText || target.textContent);
+        if (txt) parts.push(txt);
+      }
+    }
+    return clip(parts.join(' '), 45);
+  };
+  const wrappingLabelText = (e) => {
+    let lbl = null;
+    try { lbl = e.closest('label'); } catch (err) { return ''; }
+    if (!lbl) return '';
+    const parts = [];
+    try {
+      const walker = doc.createTreeWalker(lbl, NodeFilter.SHOW_TEXT, null);
+      let tn = null;
+      let guard = 0;
+      while ((tn = walker.nextNode()) && guard < 80) {
+        guard++;
+        const p = tn.parentElement;
+        if (!p) continue;
+        if (p.closest('input, textarea, select, button, option, script, style')) continue;
+        const t = clean(tn.nodeValue);
+        if (t) parts.push(t);
+      }
+    } catch (err) {
+      return stripReqMarks(lbl.innerText || lbl.textContent);
+    }
+    return stripReqMarks(parts.join(' '));
   };
   const formItemLabel = (e) => {
     let item = null;
     try { item = e.closest(FORM_ITEM_SEL); } catch (err) { return ''; }
     if (!item) return '';
     const l = item.querySelector(ITEM_LABEL_SEL);
-    return l ? clip(l.innerText || l.textContent, 45) : '';
+    return l ? stripReqMarks(l.innerText || l.textContent) : '';
+  };
+  const genericFieldLabel = (e) => {
+    const fl = formItemLabel(e);
+    if (fl) return fl;
+    let cur = e.parentElement;
+    const stopTags = { FORM: 1, TR: 1, TBODY: 1, TABLE: 1, BODY: 1, HTML: 1 };
+    const mainFieldSel = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea, select';
+    for (let depth = 0; depth < 3 && cur && cur.nodeType === 1; depth++) {
+      if (stopTags[cur.tagName]) break;
+      let fieldCount = 0;
+      try { fieldCount = cur.querySelectorAll(mainFieldSel).length; } catch (err) { fieldCount = 99; }
+      if (fieldCount > 1) break;
+      let candNodes = [];
+      try { candNodes = [...cur.querySelectorAll('label, [class*=label], [class*=title]')]; } catch (err) { candNodes = []; }
+      for (const n of candNodes) {
+        if (n === e || n.contains(e) || e.contains(n)) continue;
+        try {
+          if (n.querySelector('input, textarea, select, button')) continue;
+          const st = getComputedStyle(n);
+          const rect = n.getBoundingClientRect();
+          if (st.display === 'none' || st.visibility === 'hidden' || rect.width <= 1 || rect.height <= 1) continue;
+        } catch (err) { continue; }
+        const txt = stripReqMarks(n.innerText || n.textContent);
+        if (txt && txt.length <= 40) return txt;
+      }
+      cur = cur.parentElement;
+    }
+    return '';
   };
 
   // ---------- 表格行 / 表头 ----------
@@ -1106,6 +1197,39 @@ export const EXTRACT_FN = (args) => {
         matchedSet.add(el);
       });
     } catch (err) {}
+    // 通用导航补采：nav/aside 内自定义可交互叶子项（div/li/span，框架无关）
+    try {
+      const matchedSet = new Set(matched);
+      const navInterSel = 'button, a[href], input, textarea, select, [role=button], [role=link], [role=menuitem]';
+      const navContainers = rootInfo.root.querySelectorAll('nav, aside, [role=navigation], [role=menu]');
+      navContainers.forEach((navRoot) => {
+        navRoot.querySelectorAll('div, li, span').forEach((el) => {
+          if (matchedSet.has(el)) return;
+          if (el.closest('a[href], button')) return;
+          if (el.querySelector(navInterSel)) return;
+          let par = el.parentElement;
+          let parMatched = false;
+          while (par && par !== navRoot && par !== document.body) {
+            if (matchedSet.has(par)) { parMatched = true; break; }
+            par = par.parentElement;
+          }
+          if (parMatched) return;
+          const r = el.getBoundingClientRect();
+          if (r.width < 16 || r.height < 16 || r.width > 260 || r.height > 96) return;
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return;
+          const hasSignal = cs.cursor === 'pointer' || cs.cursor === 'grab' ||
+            el.hasAttribute('tabindex') || el.hasAttribute('aria-controls') ||
+            el.hasAttribute('aria-current') || el.hasAttribute('aria-expanded') ||
+            el.hasAttribute('aria-roledescription');
+          if (!hasSignal) return;
+          const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
+          if (txt.length < 1 || txt.length > 24) return;
+          matched.push(el);
+          matchedSet.add(el);
+        });
+      });
+    } catch (err) {}
     matched.forEach((e) => {
       if (seen.has(e)) return;
       seen.add(e);
@@ -1177,6 +1301,10 @@ export const EXTRACT_FN = (args) => {
         else role = 'button';
       }
       if ((isLeaf || isGroup) && !explicitRole) role = 'menuitem';
+      if (isMenu && !explicitRole && tag !== 'input' && tag !== 'textarea' && tag !== 'select' &&
+          !['checkbox', 'radio', 'switch', 'option', 'combobox', 'listbox'].includes(role)) {
+        role = 'menuitem';
+      }
 
       let kind = 'click';
       if (role === 'textbox' || role === 'searchbox') kind = 'fill';
@@ -1209,9 +1337,11 @@ export const EXTRACT_FN = (args) => {
       } catch (err3) {}
       const ph = clip(g(e, 'placeholder'), 60);
       const aria = clip(g(e, 'aria-label'), 60);
+      const ariaBy = ariaLabelledByText(e);
       const ttl = clip(g(e, 'title'), 60);
       const lf = labelForText(e);
-      const fl = formItemLabel(e);
+      const wl = wrappingLabelText(e);
+      const fl = genericFieldLabel(e);
       const isField = tag === 'input' || tag === 'textarea' || tag === 'select' ||
                       isSelectLike(e) || e.getAttribute('contenteditable') !== null;
       let label = '', labelSource = '';
@@ -1223,16 +1353,27 @@ export const EXTRACT_FN = (args) => {
       } else if (isLeaf) {
         label = clip(e.innerText || e.textContent || '', maxLabel);
         labelSource = 'menu-leaf-text';
-      } else if (isField) {
-        if (ph) { label = ph; labelSource = 'placeholder'; }
+      } else if (role === 'checkbox' || role === 'radio' || role === 'switch') {
+        if (own) { label = ownLbl; labelSource = 'own-text'; }
         else if (aria) { label = aria; labelSource = 'aria-label'; }
-        else if (ttl) { label = ttl; labelSource = 'title'; }
+        else if (ariaBy) { label = ariaBy; labelSource = 'aria-labelledby'; }
+        else if (wl) { label = wl; labelSource = 'wrapping-label'; }
         else if (lf) { label = lf; labelSource = 'label[for]'; }
         else if (fl) { label = fl; labelSource = 'form-item-label'; }
+        else if (ttl) { label = ttl; labelSource = 'title'; }
+      } else if (isField) {
+        if (aria) { label = aria; labelSource = 'aria-label'; }
+        else if (ariaBy) { label = ariaBy; labelSource = 'aria-labelledby'; }
+        else if (lf) { label = lf; labelSource = 'label[for]'; }
+        else if (wl) { label = wl; labelSource = 'wrapping-label'; }
+        else if (fl) { label = fl; labelSource = 'form-item-label'; }
+        else if (ttl) { label = ttl; labelSource = 'title'; }
+        else if (ph) { label = ph; labelSource = 'placeholder'; }
         else if (own) { label = ownLbl; labelSource = 'own-text'; }
       } else {
         if (own) { label = ownLbl; labelSource = 'own-text'; }
         else if (aria) { label = aria; labelSource = 'aria-label'; }
+        else if (ariaBy) { label = ariaBy; labelSource = 'aria-labelledby'; }
         else if (ttl) { label = ttl; labelSource = 'title'; }
         else if (fl) { label = fl; labelSource = 'form-item-label'; }
         else if (lf) { label = lf; labelSource = 'label[for]'; }
@@ -1267,6 +1408,17 @@ export const EXTRACT_FN = (args) => {
                           (e.classList && e.classList.contains('is-opened')));
       const disabled = !!(e.disabled || e.getAttribute('aria-disabled') === 'true' ||
                           (e.classList && e.classList.contains('is-disabled')));
+      const required = !!(e.required || e.getAttribute('aria-required') === 'true');
+      let invalid = e.getAttribute('aria-invalid') === 'true';
+      let validationMessage = '';
+      try {
+        if (typeof e.checkValidity === 'function' && tag !== 'button') {
+          if (!e.checkValidity()) invalid = true;
+        }
+        if (typeof e.validationMessage === 'string' && e.validationMessage) {
+          validationMessage = clip(e.validationMessage, 100);
+        }
+      } catch (err) {}
 
       let value = '';
       if (kind === 'fill') value = clip((e.value || '').toString(), 40);
@@ -1308,6 +1460,9 @@ export const EXTRACT_FN = (args) => {
         placeholder: ph,
         disabled: disabled,
         readonly: !!e.readOnly,
+        required: required,
+        invalid: invalid,
+        validation_message: validationMessage,
         checked: checked,
         selected: selected,
         expanded: expanded,
@@ -1344,6 +1499,89 @@ export const EXTRACT_FN = (args) => {
     });
   }
 
+  // ---------- 通用页面反馈与可见文本快照 ----------
+  const feedbackItems = [];
+  const seenFeedback = new Set();
+  const feedbackTokenRe = /(?:^|[-_\s])(toast|snackbar|notification|alert|error|invalid|feedback|err|help-block|form-error|message-content)(?:$|[-_\s])/i;
+  const feedbackCandidates = [];
+  try {
+    doc.querySelectorAll('[role=alert], [role=status], [aria-live=polite], [aria-live=assertive]').forEach((el) => {
+      feedbackCandidates.push(el);
+    });
+  } catch (err) {}
+  try {
+    doc.querySelectorAll('div, p, span, li, strong, em').forEach((el) => {
+      const cs = typeof el.className === 'string' ? el.className : '';
+      if (cs && feedbackTokenRe.test(cs)) feedbackCandidates.push(el);
+    });
+  } catch (err) {}
+  const feedbackSet = new Set(feedbackCandidates);
+  for (const el of feedbackCandidates) {
+    if (feedbackItems.length >= 8) break;
+    try {
+      if (el.closest('[aria-hidden="true"], [inert], aside, nav, header, footer')) continue;
+      if (el.matches('button, input, textarea, select, a, label') || el.querySelector('form, table')) continue;
+      // 优先取更具体的内层反馈节点，避免父子同时命中同一段文本
+      let hasChildMatch = false;
+      for (const other of feedbackSet) {
+        if (other !== el && el.contains(other)) {
+          const ot = clean(other.innerText || other.textContent || '');
+          if (ot.length >= 2) { hasChildMatch = true; break; }
+        }
+      }
+      if (hasChildMatch) continue;
+      const r = el.getBoundingClientRect();
+      const st = getComputedStyle(el);
+      if (r.width <= 4 || r.height <= 4 || st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+      const txt = clean(el.innerText || el.textContent || '');
+      if (txt.length < 2 || txt.length > 160) continue;
+      const clipped = clip(txt, 120);
+      if (!seenFeedback.has(clipped)) {
+        seenFeedback.add(clipped);
+        feedbackItems.push(clipped);
+      }
+    } catch (err) {}
+  }
+
+  const visibleLines = [];
+  const seenLines = new Set();
+  try {
+    const walkBase = doc.body || doc.documentElement;
+    if (walkBase) {
+      const tw = doc.createTreeWalker(walkBase, NodeFilter.SHOW_TEXT, null);
+      let tn = null;
+      let guard = 0;
+      while ((tn = tw.nextNode()) && guard < 1500 && visibleLines.length < 120) {
+        guard++;
+        const p = tn.parentElement;
+        if (!p) continue;
+        if (p.closest('script, style, noscript, svg, [aria-hidden="true"], [inert]')) continue;
+        const st = getComputedStyle(p);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+        const r = p.getBoundingClientRect();
+        if (r.width <= 1 || r.height <= 1) continue;
+        const txt = clean(tn.nodeValue);
+        if (txt.length < 2 || txt.length > 120) continue;
+        if (!seenLines.has(txt)) {
+          seenLines.add(txt);
+          visibleLines.push(txt);
+        }
+      }
+    }
+  } catch (err) {}
+
+  const validationErrors = [];
+  for (const c of out) {
+    if (validationErrors.length >= 10) break;
+    if (!c.hidden && c.validation_message) {
+      validationErrors.push({
+        label: c.label || c.placeholder || c.name || c.tag,
+        message: c.validation_message,
+        value: c.value || '',
+      });
+    }
+  }
+
   return {
     candidates: out,
     report: {
@@ -1357,6 +1595,9 @@ export const EXTRACT_FN = (args) => {
       virtual_lists: vlists,
       tables: tables,
       skipped: skipped,
+      feedback: feedbackItems,
+      visible_lines: visibleLines,
+      validation_errors: validationErrors,
       candidate_count: out.length,
       matched_elements: seen.size,
     },
